@@ -381,6 +381,12 @@ protected:
         newtonIterations
     };
 
+#if AD_ENABLED
+    //! Set the derivatives of the converged steady-state solution, using the implicit
+    //! function theorem instead of differentiating the solver iterations.
+    void differentiateSolution();
+#endif
+
     //! Evaluate the steady-state Jacobian, accessible via linearSolver()
     //! @param[in] x  Current state vector, length size()
     void evalSSJacobian(span<const CanteraDouble> x);

@@ -8,6 +8,7 @@
 
 #include "cantera/base/ctexceptions.h"
 #include "cantera/base/global.h"
+#include "cantera/numerics/ad_linear_solve.h"
 
 namespace Cantera
 {
@@ -101,6 +102,14 @@ public:
     virtual void solve(span<const CanteraDouble> rhs_vector, span<CanteraDouble> output) {
         throw NotImplementedError("SystemJacobian::solve");
     };
+
+#if AD_ENABLED
+    //! Factors of the system matrix as plain doubles. Available after factorize().
+    virtual shared_ptr<const PassiveFactors> passiveFactors() const {
+        throw NotImplementedError("SystemJacobian::passiveFactors",
+            "Not available for linear solver type '{}'.", type());
+    }
+#endif
 
     //! Reset parameters as needed
     virtual void reset() {

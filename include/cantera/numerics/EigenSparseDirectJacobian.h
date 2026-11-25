@@ -19,9 +19,19 @@ public:
     const string type() const override { return "eigen-sparse-direct"; }
     void factorize() override;
     void solve(span<const CanteraDouble> rhs_vector, span<CanteraDouble> output) override;
+#if AD_ENABLED
+    shared_ptr<const PassiveFactors> passiveFactors() const override {
+        return m_factors;
+    }
+#endif
 
 protected:
+#if AD_ENABLED
+    //! Factors of the matrix elements as plain doubles
+    shared_ptr<const PassiveFactors> m_factors;
+#else
     Eigen::SparseLU<Eigen::SparseMatrix<CanteraDouble>> m_solver;
+#endif
 };
 
 }

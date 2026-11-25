@@ -12,6 +12,7 @@
 #define CT_BANDMATRIX_H
 
 #include "GeneralMatrix.h"
+#include "ad_linear_solve.h"
 
 namespace Cantera
 {
@@ -194,6 +195,12 @@ public:
 
     //! LAPACK "info" flag after last factor/solve operation
     int info() const { return m_info; };
+
+#if AD_ENABLED
+    //! LU factors of the matrix elements as plain doubles, or null if the matrix is not
+    //! factored.
+    shared_ptr<const PassiveFactors> passiveFactors() const;
+#endif
 
 protected:
     //! Matrix data

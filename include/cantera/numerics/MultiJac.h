@@ -46,6 +46,12 @@ public:
         m_mat.solve(b, x);
     }
 
+#if AD_ENABLED
+    shared_ptr<const PassiveFactors> passiveFactors() const override {
+        return m_mat.passiveFactors();
+    }
+#endif
+
     int info() const override {
         return m_mat.info();
     }

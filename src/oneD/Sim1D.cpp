@@ -345,6 +345,14 @@ void Sim1D::finalize()
 
 void Sim1D::solve(int loglevel, bool refine_grid)
 {
+#if AD_ENABLED
+    // AD: The solution does not depend on the initial guess, so derivatives of the
+    // current state are dropped. The solver iterations are not recorded.
+    ADPassiveScope passive;
+    for (auto& v : *m_state) {
+        v = CanteraDouble(castToPassiveDouble(v));
+    }
+#endif
     int new_points = 1;
     m_attempt_counter = 0;
     finalize();
@@ -414,6 +422,16 @@ void Sim1D::solve(int loglevel, bool refine_grid)
             dom->eval(npos, x, r, mask);
         }
     }
+#if AD_ENABLED
+    passive.restore();
+    for (auto& D : m_dom) {
+        D->forceFullUpdate(true);
+    }
+    differentiateSolution();
+    for (auto& D : m_dom) {
+        D->forceFullUpdate(false);
+    }
+#endif
 }
 
 int Sim1D::refine(int loglevel)

@@ -85,9 +85,25 @@ public:
 //! Solve A x = b for plain doubles with GMRES.
 //! @param apply  Function calculating the (preconditioned) product A v
 //! @param b  (Preconditioned) right-hand side
-//! @throws CanteraError if the relative residual can't be reduced below 1e-8
+//! @param[out] converged  If given, set to whether the relative residual is below
+//!     `required`, instead of throwing an exception if it isn't.
+//! @param required  Largest acceptable relative residual
+//! @throws CanteraError if the relative residual can't be reduced below `required` and
+//!     `converged` is not given
 vector<double> adGmres(const function<vector<double>(const vector<double>&)>& apply,
-                       const vector<double>& b);
+                       const vector<double>& b, bool* converged=nullptr,
+                       double required=1e-8);
+
+//! Factors of a band matrix A with plain double elements, assembled from 2 bw + 1
+//! products of A or A^T with seed vectors (each sums the columns or rows whose
+//! indices are equal modulo 2 bw + 1, which don't share a row or column in the band).
+//! @param n  Size of A
+//! @param bw  Lower and upper bandwidth of A
+//! @param product  Function calculating A v, or A^T v if `transposed` is true
+//! @param transposed  Whether `product` calculates A^T v
+shared_ptr<const PassiveFactors> adBandFactors(
+    size_t n, size_t bw, const function<vector<double>(const vector<double>&)>& product,
+    bool transposed);
 
 //! Solve A x = b, differentiating the solution instead of the solver.
 //!

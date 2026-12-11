@@ -5,6 +5,7 @@
 
 #include "cantera/numerics/SteadyStateSystem.h"
 #include "cantera/numerics/ad_linear_solve.h"
+#include <cmath>
 
 #if AD_ENABLED
 
@@ -18,56 +19,70 @@ using Tape = CanteraDouble::Tape;
 using Identifier = CanteraDouble::Identifier;
 using VectorAccess = codi::VectorAccessInterface<double, Identifier>;
 
-//! Recording of one residual evaluation F(x, p)
+static_assert(Tape::LinearIndexHandling, "Requires a tape with linear index management");
+
+//! Set the adjoints of a recorded residual evaluation from w and evaluate the recording
+void applyTranspose(Tape& tape, const Tape::Position& begin, const Tape::Position& end,
+                    const vector<Identifier>& res, Identifier first,
+                    const vector<double>& w, vector<double>& adj)
+{
+    std::fill(adj.begin() + first, adj.end(), 0.0);
+    for (size_t i = 0; i < w.size(); i++) {
+        if (res[i] != 0) {
+            adj[res[i]] += w[i];
+        }
+    }
+    tape.evaluate(end, begin, adj.data());
+}
+
 struct ResidualRecord
 {
-    shared_ptr<const PassiveFactors> factors; //!< Approximation of F_x
-    Tape::Position begin, end;
-    vector<Identifier> in; //!< x, as used in the recorded evaluation
-    vector<Identifier> res; //!< F
+    shared_ptr<const PassiveFactors> jacobian; //!< Factors of F_x
     vector<Identifier> out; //!< Converged solution
 
-    //! Set x_bar = F_x^T w, p_bar = F_p^T w
-    void applyTranspose(Tape* tape, const vector<double>& w, vector<double>& adj) const {
-        std::fill(adj.begin(), adj.end(), 0.0);
-        for (size_t i = 0; i < w.size(); i++) {
-            if (res[i] != 0) {
-                adj[res[i]] += w[i];
-            }
-        }
-        tape->evaluate(end, begin, adj.data());
-    }
+    bool preaccumulated = false;
+
+    // Without preaccumulation
+    Tape::Position begin, end; //!< Recorded residual evaluation
+    Identifier first = 0; //!< First identifier of the state used for the recording
+    vector<Identifier> res; //!< F
+
+    // With preaccumulation: F_p by sparse columns, one for each element of `p`
+    vector<Identifier> p; //!< Active values recorded before that F depends on
+    vector<size_t> colStart; //!< Column j: elements colStart[j] to colStart[j+1] - 1
+    vector<size_t> rows;
+    vector<double> values;
 
     static void reverse(Tape* tape, void* d, VectorAccess* access) {
         const auto& rec = *static_cast<const ResidualRecord*>(d);
-        size_t n = rec.in.size();
-        // All identifiers used in the recorded evaluation are smaller than those of the
-        // solution, and those of p are smaller than those of x. This is guaranteed by
-        // the linear index management of codi::RealReverse.
-        static_assert(Tape::LinearIndexHandling,
-                      "Requires a tape with linear index management");
-        vector<double> adj(rec.out[0], 0.0);
-        auto apply = [&](const vector<double>& w) {
-            rec.applyTranspose(tape, w, adj);
-            vector<double> y(n);
-            for (size_t i = 0; i < n; i++) {
-                y[i] = adj[rec.in[i]];
-            }
-            rec.factors->solveTranspose(y);
-            return y;
-        };
+        size_t n = rec.out.size();
+        vector<double> adj;
+        if (!rec.preaccumulated) {
+            adj.resize(rec.out[0], 0.0);
+        }
         for (size_t dim = 0; dim < access->getVectorSize(); dim++) {
-            vector<double> xbar(n);
+            vector<double> w(n);
             for (size_t i = 0; i < n; i++) {
-                xbar[i] = access->getAdjoint(rec.out[i], dim);
+                w[i] = access->getAdjoint(rec.out[i], dim);
                 access->resetAdjoint(rec.out[i], dim);
             }
-            rec.factors->solveTranspose(xbar);
-            vector<double> w = adGmres(apply, xbar);
-            rec.applyTranspose(tape, w, adj);
-            for (Identifier id = 1; id < rec.in[0]; id++) {
-                if (adj[id] != 0.0) {
-                    access->updateAdjoint(id, dim, -adj[id]);
+            rec.jacobian->solveTranspose(w);
+            if (rec.preaccumulated) {
+                for (size_t j = 0; j < rec.p.size(); j++) {
+                    double sum = 0.0;
+                    for (size_t k = rec.colStart[j]; k < rec.colStart[j+1]; k++) {
+                        sum += rec.values[k] * w[rec.rows[k]];
+                    }
+                    if (sum != 0.0) {
+                        access->updateAdjoint(rec.p[j], dim, -sum);
+                    }
+                }
+            } else {
+                applyTranspose(*tape, rec.begin, rec.end, rec.res, 0, w, adj);
+                for (Identifier id = 1; id < rec.first; id++) {
+                    if (adj[id] != 0.0) {
+                        access->updateAdjoint(id, dim, -adj[id]);
+                    }
                 }
             }
         }
@@ -90,6 +105,7 @@ void SteadyStateSystem::differentiateSolution()
         xin[i] = castToPassiveDouble(x[i]);
     }
 
+#if defined(AD_FORWARD)
     auto factorize = [&]() {
         ADPassiveScope passive;
         setSteadyMode();
@@ -103,8 +119,6 @@ void SteadyStateSystem::differentiateSolution()
         m_jac_ok = false;
         return m_jac->passiveFactors();
     };
-
-#if defined(AD_FORWARD)
     for (size_t i = 0; i < n; i++) {
         x[i] = xin[i];
     }
@@ -120,8 +134,7 @@ void SteadyStateSystem::differentiateSolution()
     if (std::all_of(dF0.begin(), dF0.end(), [](double v) { return v == 0.0; })) {
         return;
     }
-    auto factors = factorize();
-    auto apply = [&](const vector<double>& v) {
+    auto product = [&](const vector<double>& v) { // F_x v
         for (size_t i = 0; i < n; i++) {
             xin[i].setGradient(v[i]);
         }
@@ -129,15 +142,27 @@ void SteadyStateSystem::differentiateSolution()
         for (size_t i = 0; i < n; i++) {
             y[i] -= dF0[i];
         }
-        factors->solve(y);
         return y;
     };
-    vector<double> b(n);
-    for (size_t i = 0; i < n; i++) {
-        b[i] = -dF0[i];
+    // Solve F_x dx = -F_p dp, preconditioned with P
+    auto solve = [&](const PassiveFactors& P, bool* converged, double required) {
+        auto apply = [&](const vector<double>& v) {
+            vector<double> y = product(v);
+            P.solve(y);
+            return y;
+        };
+        vector<double> b(n);
+        for (size_t i = 0; i < n; i++) {
+            b[i] = -dF0[i];
+        }
+        P.solve(b);
+        return adGmres(apply, b, converged, required);
+    };
+    bool converged;
+    vector<double> dx = solve(*factorize(), &converged, 1e-8);
+    if (!converged) {
+        dx = solve(*adBandFactors(n, bandwidth(), product, false), nullptr, 1e-6);
     }
-    factors->solve(b);
-    vector<double> dx = adGmres(apply, b);
     for (size_t i = 0; i < n; i++) {
         x[i].setGradient(dx[i]);
     }
@@ -147,17 +172,80 @@ void SteadyStateSystem::differentiateSolution()
         return;
     }
     auto rec = make_unique<ResidualRecord>();
-    rec->factors = factorize();
+    vector<Identifier> in(n);
     for (size_t i = 0; i < n; i++) {
         tape.registerInput(xin[i]);
-        rec->in.push_back(xin[i].getIdentifier());
+        in[i] = xin[i].getIdentifier();
     }
-    rec->begin = tape.getPosition();
+    Identifier first = in[0];
+    Tape::Position begin = tape.getPosition();
     eval(xin, res, 0.0, 0);
-    rec->end = tape.getPosition();
+    Tape::Position end = tape.getPosition();
+    vector<Identifier> resId(n);
     for (size_t i = 0; i < n; i++) {
-        rec->res.push_back(res[i].getIdentifier());
+        resId[i] = res[i].getIdentifier();
     }
+
+    // Evaluate the recording with custom adjoint vectors
+    tape.setPassive();
+    vector<double> adj(tape.getIndexManager().getLargestCreatedIndex() + 1, 0.0);
+
+    // Exact F_x from 2 bw + 1 reverse evaluations
+    auto product = [&](const vector<double>& w) { // F_x^T w
+        applyTranspose(tape, begin, end, resId, first, w, adj);
+        vector<double> y(n);
+        for (size_t i = 0; i < n; i++) {
+            y[i] = adj[in[i]];
+        }
+        return y;
+    };
+    rec->jacobian = adBandFactors(n, bandwidth(), product, true);
+
+    if (m_ad_preaccumulate) {
+        vector<double> w(n);
+        for (size_t i = 0; i < n; i++) {
+            // Distinct weights in [1, 2) (golden-ratio sequence) so no parameter's
+            // entries cancel across rows, e.g. by mass conservation, and get dropped
+            w[i] = 1.0 + std::fmod(0.6180339887498949 * i, 1.0);
+        }
+        std::fill(adj.begin(), adj.end(), 0.0);
+        applyTranspose(tape, begin, end, resId, 0, w, adj);
+        for (Identifier id = 1; id < first; id++) {
+            if (adj[id] != 0.0) {
+                rec->p.push_back(id);
+            }
+        }
+        // F_p by columns, from one forward evaluation for each of these values.
+        std::fill(adj.begin(), adj.end(), 0.0);
+        rec->colStart.push_back(0);
+        for (Identifier id : rec->p) {
+            adj[id] = 1.0;
+            tape.evaluateForward(begin, end, adj.data());
+            for (size_t i = 0; i < n; i++) {
+                double v = (resId[i] != 0) ? adj[resId[i]] : 0.0;
+                if (v != 0.0) {
+                    rec->rows.push_back(i);
+                    rec->values.push_back(v);
+                }
+            }
+            adj[id] = 0.0;
+            rec->colStart.push_back(rec->rows.size());
+        }
+        rec->preaccumulated = true;
+        tape.resetTo(begin);
+        vector<CanteraDouble> xp(n);
+        for (size_t i = 0; i < n; i++) {
+            xp[i] = castToPassiveDouble(xin[i]);
+        }
+        eval(xp, res, 0.0, 0);
+    } else {
+        rec->begin = begin;
+        rec->end = end;
+        rec->first = first;
+        rec->res = std::move(resId);
+    }
+    tape.setActive();
+
     for (size_t i = 0; i < n; i++) {
         x[i] = castToPassiveDouble(xin[i]);
         tape.registerExternalFunctionOutput(x[i]);

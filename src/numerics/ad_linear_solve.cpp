@@ -8,6 +8,7 @@
 #if AD_ENABLED
 
 #include "cantera/base/ctexceptions.h"
+#include "cantera/numerics/BandMatrix.h"
 #include <cmath>
 
 namespace Cantera
@@ -41,11 +42,10 @@ void reverseSolve(const double* in, double* in_b, size_t nIn, const double* x,
 #endif
 
 vector<double> adGmres(const function<vector<double>(const vector<double>&)>& apply,
-                       const vector<double>& b)
+                       const vector<double>& b, bool* converged, double required)
 {
     const size_t maxIter = std::min<size_t>(200, b.size());
     const double target = 1e-13; // aim for roundoff
-    const double required = 1e-8;
     size_t n = b.size();
     auto dot = [n](const vector<double>& u, const vector<double>& v) {
         double sum = 0.0;
@@ -56,6 +56,9 @@ vector<double> adGmres(const function<vector<double>(const vector<double>&)>& ap
     };
     vector<double> x(n, 0.0), r(b);
     double bnorm = std::sqrt(dot(b, b));
+    if (converged) {
+        *converged = true;
+    }
     if (bnorm == 0.0) {
         return x;
     }
@@ -137,10 +140,45 @@ vector<double> adGmres(const function<vector<double>(const vector<double>&)>& ap
         r = rnew;
     }
     if (rel > required) {
-        throw CanteraError("adGmres", "Solution of the linear system for derivatives "
-            "did not converge: relative residual is {:.2e}.", rel);
+        if (converged) {
+            *converged = false;
+        } else {
+            throw CanteraError("adGmres", "Solution of the linear system for "
+                "derivatives did not converge: relative residual is {:.2e}.", rel);
+        }
     }
     return x;
+}
+
+shared_ptr<const PassiveFactors> adBandFactors(
+    size_t n, size_t bw, const function<vector<double>(const vector<double>&)>& product,
+    bool transposed)
+{
+    ADPassiveScope passive;
+    size_t nc = std::min(n, 2 * bw + 1);
+    BandMatrix A(n, bw, bw);
+    vector<double> seed(n);
+    for (size_t c = 0; c < nc; c++) {
+        for (size_t k = 0; k < n; k++) {
+            seed[k] = (k % nc == c) ? 1.0 : 0.0;
+        }
+        vector<double> y = product(seed);
+        for (size_t i = 0; i < n; i++) {
+            // The seeded index within the band around i
+            size_t lo = (i > bw) ? i - bw : 0;
+            size_t k = lo + (c + nc - lo % nc) % nc;
+            if (k >= n || k > i + bw) {
+                continue;
+            }
+            if (transposed) {
+                A(k, i) = y[i];
+            } else {
+                A(i, k) = y[i];
+            }
+        }
+    }
+    A.factor();
+    return A.passiveFactors();
 }
 
 void adLinearSolve(shared_ptr<const PassiveFactors> factors,

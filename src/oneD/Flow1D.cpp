@@ -101,6 +101,10 @@ Flow1D::Flow1D(shared_ptr<Solution> phase, const string& id, size_t points)
             "An appropriate transport model\nshould be set when instantiating the "
             "Solution ('gas') object.");
     }
+    // Same as in _setTransport: otherwise a Flow1D created from a Solution with
+    // multicomponent transport uses mixture-averaged diffusion fluxes
+    m_do_multicomponent = (m_trans->transportModel() == "multicomponent" ||
+        m_trans->transportModel() == "multicomponent-CK");
     m_solution->registerChangedCallback(this, [this]() {
         _setKinetics(m_solution->kinetics());
         _setTransport(m_solution->transport());

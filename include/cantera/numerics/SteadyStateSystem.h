@@ -320,6 +320,20 @@ public:
     int maxTimeStepCount() const {
         return m_nsteps_max;
     }
+
+#if AD_ENABLED
+    //! Set whether the residual evaluation recorded for the derivatives of the
+    //! solution is preaccumulated (reverse-mode AD builds only).
+    void setADPreaccumulation(bool preaccumulate) {
+        m_ad_preaccumulate = preaccumulate;
+    }
+
+    //! Whether the residual evaluation recorded for the derivatives of the solution
+    //! is preaccumulated. See setADPreaccumulation().
+    bool adPreaccumulation() const {
+        return m_ad_preaccumulate;
+    }
+#endif
     //! @}
 
     //! Set the maximum number of steps that can be taken using the same Jacobian
@@ -437,6 +451,9 @@ protected:
 
     size_t m_bw = 0; //!< Jacobian bandwidth
     size_t m_size = 0; //!< %Solution vector size
+#if AD_ENABLED
+    bool m_ad_preaccumulate = false; //!< See setADPreaccumulation()
+#endif
 
     //! Work arrays used during Jacobian evaluation
     vector<CanteraDouble> m_work1, m_work2;

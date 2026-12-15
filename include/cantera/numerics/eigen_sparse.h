@@ -15,6 +15,7 @@
 #else
 #include "cantera/ext/Eigen/Sparse"
 #endif
+#include "cantera/numerics/eigen_ad.h"
 
 namespace Cantera
 {

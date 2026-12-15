@@ -15,6 +15,7 @@
 #else
 #include "cantera/ext/Eigen/Dense"
 #endif
+#include "cantera/numerics/eigen_ad.h"
 #include <concepts>
 
 namespace Cantera
